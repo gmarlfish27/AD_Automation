@@ -1,0 +1,55 @@
+---
+# ansible/playbooks/promote_dc.yml
+# Promotes a freshly provisioned Windows Server GCE VM to an AD Domain Controller.
+# Assumes the VM was created by the Terraform in ../terraform/.
+
+- name: "STAGE 1 — Wait for WinRM connectivity"
+  hosts: new_dc
+  gather_facts: false
+  tasks:
+    - name: Wait for WinRM port to become available
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ ansible_port | default(5985) }}"
+        delay: 30
+        timeout: 600
+        sleep: 10
+      delegate_to: localhost
+
+    - name: Pause to allow Windows to finish booting
+      ansible.builtin.pause:
+        seconds: 30
+
+    - name: Test WinRM connection
+      ansible.windows.win_ping:
+      register: winrm_test
+      retries: 5
+      delay: 15
+      until: winrm_test is succeeded
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+- name: "STAGE 2 — Promote VM to Domain Controller"
+  hosts: new_dc
+  gather_facts: true
+
+  roles:
+    - role: domain_controller
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+- name: "STAGE 3 — Post-promotion configuration"
+  hosts: new_dc
+  gather_facts: false
+
+  roles:
+    - role: post_dc_config
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+- name: "STAGE 4 — Final verification"
+  hosts: new_dc
+  gather_facts: false
+  tasks:
+    - name: Import verification tasks
+      ansible.builtin.import_playbook: verify_dc.yml

@@ -1,0 +1,9 @@
+---
+# ansible/roles/domain_controller/handlers/main.yml
+
+- name: Reboot Windows host
+  ansible.windows.win_reboot:
+    reboot_timeout: 600
+    post_reboot_delay: 45
+    msg: "Reboot triggered by handler"
+  listen: reboot_host

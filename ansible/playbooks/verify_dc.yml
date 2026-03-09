@@ -1,0 +1,81 @@
+---
+# ansible/playbooks/verify_dc.yml
+# Standalone verification playbook — can be run independently after promotion.
+# Usage: ansible-playbook playbooks/verify_dc.yml
+
+- name: Verify Domain Controller Health
+  hosts: new_dc
+  gather_facts: false
+
+  tasks:
+    - name: Check NTDS service is running
+      ansible.windows.win_service:
+        name: NTDS
+        state: started
+      register: ntds_svc
+
+    - name: Check DNS service is running
+      ansible.windows.win_service:
+        name: DNS
+        state: started
+      register: dns_svc
+
+    - name: Check Netlogon service is running
+      ansible.windows.win_service:
+        name: Netlogon
+        state: started
+      register: netlogon_svc
+
+    - name: Collect DC information
+      ansible.windows.win_powershell:
+        script: |
+          Import-Module ActiveDirectory
+          $dc = Get-ADDomainController -Identity $env:COMPUTERNAME
+          [PSCustomObject]@{
+            Name             = $dc.Name
+            Domain           = $dc.Domain
+            Forest           = $dc.Forest
+            Site             = $dc.Site
+            IsGlobalCatalog  = $dc.IsGlobalCatalog
+            OperatingSystem  = $dc.OperatingSystem
+            IPv4Address      = $dc.IPv4Address
+          } | ConvertTo-Json
+      register: dc_info
+
+    - name: Display DC information
+      ansible.builtin.debug:
+        msg: "{{ dc_info.output | first | from_json }}"
+
+    - name: Run dcdiag tests
+      ansible.windows.win_powershell:
+        script: |
+          $result = dcdiag /test:connectivity /test:replications /test:dns /q 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "dcdiag reported failures:`n$result"
+          } else {
+            Write-Output "dcdiag passed all tests."
+          }
+      register: dcdiag_result
+
+    - name: Show dcdiag output
+      ansible.builtin.debug:
+        msg: "{{ dcdiag_result.output }}"
+
+    - name: Verify replication with existing DCs
+      ansible.windows.win_powershell:
+        script: |
+          repadmin /replsummary
+      register: repadmin_result
+
+    - name: Show replication summary
+      ansible.builtin.debug:
+        msg: "{{ repadmin_result.output }}"
+
+    - name: Assert all critical services are running
+      ansible.builtin.assert:
+        that:
+          - ntds_svc.state == 'started'
+          - dns_svc.state == 'started'
+          - netlogon_svc.state == 'started'
+        fail_msg: "One or more critical AD services are not running!"
+        success_msg: "All critical AD services are running."

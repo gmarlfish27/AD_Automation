@@ -1,0 +1,37 @@
+# Copy this file to terraform.tfvars and fill in your values.
+# terraform.tfvars is gitignored — never commit real values.
+
+project_id   = "my-gcp-project-id"
+region       = "us-central1"
+zone         = "us-central1-a"
+vm_name      = "dc-02"
+machine_type = "n2-standard-4"
+os_image     = "windows-cloud/windows-2022"
+
+# Disk sizes (GB)
+boot_disk_size_gb = 80
+ntds_disk_size_gb = 40
+
+# Networking
+network = "my-vpc"
+subnet  = "my-subnet"
+
+# Active Directory
+domain_name = "example.com"
+
+# Restrict WinRM/RDP to Ansible controller subnet only
+ansible_controller_cidr = "10.10.1.0/24"
+
+# Allow AD replication from entire internal range
+ad_network_cidr = "10.0.0.0/8"
+
+# Bootstrap local admin password — set via environment variable instead:
+#   export TF_VAR_windows_admin_password="YourPassword"
+# windows_admin_password = "CHANGE_ME"
+
+labels = {
+  managed-by  = "terraform"
+  role        = "domain-controller"
+  environment = "production"
+  team        = "infrastructure"
+}

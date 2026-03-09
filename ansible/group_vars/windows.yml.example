@@ -1,0 +1,45 @@
+# ansible/group_vars/windows.yml.example
+# Copy to windows.yml and fill in your values.
+# windows.yml is gitignored — never commit credentials.
+
+# ── WinRM connection (bootstrap — Basic auth) ─────────────────────────────────
+# Switch ansible_winrm_transport to 'kerberos' after domain join is complete.
+ansible_connection: winrm
+ansible_winrm_transport: basic
+ansible_winrm_server_cert_validation: ignore
+ansible_port: 5985
+
+# ── Credentials from Delinea Secret Server ────────────────────────────────────
+# The local Administrator account is used during bootstrap only.
+# Secret IDs are set as environment variables — see .env.example
+ansible_user: Administrator
+ansible_password: "{{ lookup('delinea.core.tss',
+                      secret_id=lookup('env', 'TSS_SECRET_ID_LOCAL_ADMIN') | int,
+                      secret_field='password') }}"
+
+# ── Delinea TSS connection (set via environment variables) ────────────────────
+# TSS_BASE_URL  — https://secretserver.example.com
+# TSS_USERNAME  — ansible-svc-account
+# TSS_PASSWORD  — svc-account-password
+
+# ── Domain settings ───────────────────────────────────────────────────────────
+ad_domain_name: "example.com"
+ad_netbios_name: "EXAMPLE"
+ad_dc_site: "GCP-US-CENTRAL1"
+
+# ── NTDS paths (on the E:\ data disk) ────────────────────────────────────────
+ad_database_path: 'E:\NTDS'
+ad_sysvol_path:   'E:\SYSVOL'
+ad_log_path:      'E:\Logs'
+
+# ── DNS forwarders ────────────────────────────────────────────────────────────
+dns_forwarders:
+  - "8.8.8.8"
+  - "8.8.4.4"
+
+# ── Delinea Secret IDs ────────────────────────────────────────────────────────
+# Override with environment variables in CI/CD:
+#   TSS_SECRET_ID_DOMAIN_ADMIN, TSS_SECRET_ID_DSRM, TSS_SECRET_ID_LOCAL_ADMIN
+tss_secret_id_domain_admin: "{{ lookup('env', 'TSS_SECRET_ID_DOMAIN_ADMIN') | int }}"
+tss_secret_id_dsrm:         "{{ lookup('env', 'TSS_SECRET_ID_DSRM') | int }}"
+tss_secret_id_local_admin:  "{{ lookup('env', 'TSS_SECRET_ID_LOCAL_ADMIN') | int }}"

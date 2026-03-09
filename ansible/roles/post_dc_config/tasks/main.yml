@@ -1,0 +1,101 @@
+---
+# ansible/roles/post_dc_config/tasks/main.yml
+# Run after DC promotion is complete and the DC has rebooted into the domain.
+
+- name: Configure DNS forwarders
+  ansible.windows.win_powershell:
+    script: |
+      Import-Module DNSServer
+      # Remove existing forwarders
+      Set-DnsServerForwarder -IPAddress @() -UseRootHint $false -ErrorAction SilentlyContinue
+      # Add new forwarders
+      $forwarders = @({{ dns_forwarders | map('regex_replace', '^(.*)$', '"\\1"') | join(', ') }})
+      Add-DnsServerForwarder -IPAddress $forwarders
+      Write-Output "DNS forwarders set: $($forwarders -join ', ')"
+
+- name: Ensure AD site exists for GCP region
+  microsoft.ad.object:
+    name: "{{ ad_dc_site }}"
+    type: site
+    path: "CN=Sites,CN=Configuration,DC={{ ad_domain_name.split('.') | join(',DC=') }}"
+    state: present
+  ignore_errors: true  # Site may already exist
+
+- name: Move DC to correct AD site
+  ansible.windows.win_powershell:
+    script: |
+      Import-Module ActiveDirectory
+      $currentSite = (Get-ADDomainController -Identity $env:COMPUTERNAME).Site
+      if ($currentSite -ne "{{ ad_dc_site }}") {
+        Move-ADDirectoryServer -Identity $env:COMPUTERNAME -Site "{{ ad_dc_site }}"
+        Write-Output "Moved DC to site: {{ ad_dc_site }}"
+      } else {
+        Write-Output "DC already in correct site: $currentSite"
+      }
+  register: site_move
+
+- name: Show site assignment result
+  ansible.builtin.debug:
+    msg: "{{ site_move.output }}"
+
+- name: Enable Global Catalog on this DC
+  ansible.windows.win_powershell:
+    script: |
+      Import-Module ActiveDirectory
+      $dc = Get-ADDomainController -Identity $env:COMPUTERNAME
+      if (-not $dc.IsGlobalCatalog) {
+        Set-ADObject -Identity $dc.NTDSSettingsObjectDN -Replace @{options='1'}
+        Write-Output "Global Catalog enabled."
+      } else {
+        Write-Output "Global Catalog already enabled."
+      }
+
+- name: Configure NTP to sync with GCP time source
+  ansible.windows.win_powershell:
+    script: |
+      w32tm /config /manualpeerlist:"metadata.google.internal" /syncfromflags:manual /reliable:YES /update
+      Restart-Service w32tm
+      w32tm /resync /force
+      Write-Output "NTP configured."
+
+- name: Set DNS scavenging on this server
+  ansible.windows.win_powershell:
+    script: |
+      Import-Module DNSServer
+      Set-DnsServerScavenging -ScavengingState $true -ScavengingInterval 7.00:00:00 -Apply
+      Write-Output "DNS scavenging enabled."
+
+- name: Force AD replication from all partners
+  ansible.windows.win_powershell:
+    script: |
+      repadmin /syncall /AdeP
+      $result = repadmin /showrepl
+      Write-Output $result
+
+- name: Ensure Windows Firewall is enabled for all profiles
+  ansible.windows.win_powershell:
+    script: |
+      Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True
+      Write-Output "Windows Firewall enabled on all profiles."
+
+- name: Configure audit policies for AD
+  ansible.windows.win_powershell:
+    script: |
+      # Enable success and failure auditing for critical categories
+      auditpol /set /category:"Account Logon" /success:enable /failure:enable
+      auditpol /set /category:"Account Management" /success:enable /failure:enable
+      auditpol /set /category:"Directory Service Access" /success:enable /failure:enable
+      auditpol /set /category:"Logon/Logoff" /success:enable /failure:enable
+      auditpol /set /category:"Policy Change" /success:enable /failure:enable
+      auditpol /set /category:"Privilege Use" /failure:enable
+      auditpol /set /category:"System" /success:enable /failure:enable
+      Write-Output "Audit policies configured."
+
+- name: Set Windows Event Log sizes
+  ansible.windows.win_powershell:
+    script: |
+      # Increase log sizes for DC role
+      Limit-EventLog -LogName Security -MaximumSize 1GB
+      Limit-EventLog -LogName System   -MaximumSize 512MB
+      Limit-EventLog -LogName Application -MaximumSize 512MB
+      Write-Output "Event log sizes updated."

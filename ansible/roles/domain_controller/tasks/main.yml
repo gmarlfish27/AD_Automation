@@ -1,0 +1,105 @@
+---
+# ansible/roles/domain_controller/tasks/main.yml
+
+- name: Initialize and format the NTDS data disk
+  ansible.windows.win_powershell:
+    script: |
+      $disk = Get-Disk | Where-Object { $_.PartitionStyle -eq 'RAW' }
+      if ($disk) {
+        Write-Output "Initializing disk: $($disk.Number)"
+        $disk | Initialize-Disk -PartitionStyle GPT -PassThru |
+          New-Partition -DriveLetter E -UseMaximumSize |
+          Format-Volume -FileSystem NTFS -NewFileSystemLabel "NTDS" -Confirm:$false
+        Write-Output "Disk initialized and formatted as E:\"
+      } else {
+        Write-Output "No RAW disk found — skipping (may already be initialized)."
+      }
+  register: disk_init
+
+- name: Show disk initialization result
+  ansible.builtin.debug:
+    msg: "{{ disk_init.output }}"
+
+- name: Create NTDS directory structure on data disk
+  ansible.windows.win_file:
+    path: "{{ item }}"
+    state: directory
+  loop:
+    - "{{ ad_database_path }}"
+    - "{{ ad_sysvol_path }}"
+    - "{{ ad_log_path }}"
+
+- name: Install AD DS, DNS, and RSAT roles
+  ansible.windows.win_feature:
+    name:
+      - AD-Domain-Services
+      - DNS
+      - RSAT-AD-Tools
+      - RSAT-AD-PowerShell
+      - RSAT-DNS-Server
+      - RSAT-ADDS-Tools
+    include_management_tools: true
+    state: present
+  register: ad_feature_install
+
+- name: Reboot after feature installation if required
+  ansible.windows.win_reboot:
+    reboot_timeout: 300
+    post_reboot_delay: 30
+    msg: "Rebooting after AD DS feature installation"
+  when: ad_feature_install.reboot_required
+
+- name: Fetch domain admin credentials from Delinea Secret Server
+  ansible.builtin.set_fact:
+    _domain_admin_user: "{{ lookup('delinea.core.tss',
+                              secret_id=tss_secret_id_domain_admin,
+                              secret_field='username') }}"
+    _domain_admin_pass: "{{ lookup('delinea.core.tss',
+                              secret_id=tss_secret_id_domain_admin,
+                              secret_field='password') }}"
+    _dsrm_password: "{{ lookup('delinea.core.tss',
+                          secret_id=tss_secret_id_dsrm,
+                          secret_field='password') }}"
+  no_log: true
+
+- name: Promote VM to domain controller
+  microsoft.ad.domain_controller:
+    dns_domain_name: "{{ ad_domain_name }}"
+    domain_admin_user: "{{ _domain_admin_user }}"
+    domain_admin_password: "{{ _domain_admin_pass }}"
+    safe_mode_password: "{{ _dsrm_password }}"
+    database_path: "{{ ad_database_path }}"
+    sysvol_path: "{{ ad_sysvol_path }}"
+    log_path: "{{ ad_log_path }}"
+    install_dns: true
+    state: domain_controller
+  register: dc_promo_result
+  no_log: true
+
+- name: Clear credential facts from memory
+  ansible.builtin.set_fact:
+    _domain_admin_user: ""
+    _domain_admin_pass: ""
+    _dsrm_password: ""
+  no_log: true
+
+- name: Reboot to complete DC promotion
+  ansible.windows.win_reboot:
+    reboot_timeout: 600
+    post_reboot_delay: 60
+    msg: "Rebooting to complete DC promotion"
+  when: dc_promo_result.reboot_required
+
+- name: Wait for AD Web Services to become available post-reboot
+  ansible.windows.win_service:
+    name: ADWS
+    state: started
+  register: adws_check
+  retries: 10
+  delay: 30
+  until: adws_check.state == 'started'
+
+- name: Confirm NTDS is running
+  ansible.windows.win_service:
+    name: NTDS
+    state: started
